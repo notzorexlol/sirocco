@@ -28,14 +28,17 @@ type Config struct {
 }
 
 type HTTPConfig struct {
-	RequestTimeout  time.Duration
-	DialTimeout     time.Duration
-	IdleConnTimeout time.Duration
-	DisableHTTP2    bool
-	OutboundIP      net.IP
-	RetryLimit      int
-	RetryBaseDelay  time.Duration
-	RetryMaxDelay   time.Duration
+	RequestTimeout            time.Duration
+	DialTimeout               time.Duration
+	IdleConnTimeout           time.Duration
+	DisableHTTP2              bool
+	OutboundIP                net.IP
+	RetryLimit                int
+	RetryBaseDelay            time.Duration
+	RetryMaxDelay             time.Duration
+	TransportTimeoutThreshold int
+	TransportTimeoutWindow    time.Duration
+	TransportRotationCooldown time.Duration
 }
 
 type RateConfig struct {
@@ -55,13 +58,16 @@ func Load() (Config, error) {
 		ShutdownTimeout:   getdur("SIROCCO_SHUTDOWN_TIMEOUT", 5*time.Second),
 		MaxBodyBytes:      getbytes("SIROCCO_MAX_BODY_BYTES", 32<<20),
 		HTTP: HTTPConfig{
-			RequestTimeout:  getdur("SIROCCO_REQUEST_TIMEOUT", getdur("REQUEST_TIMEOUT", 5*time.Second)),
-			DialTimeout:     getdur("SIROCCO_DIAL_TIMEOUT", getdur("DIAL_TIMEOUT", 2500*time.Millisecond)),
-			IdleConnTimeout: getdur("SIROCCO_IDLE_CONN_TIMEOUT", getdur("IDLE_CONN_TIMEOUT", 90*time.Second)),
-			DisableHTTP2:    getbool("SIROCCO_DISABLE_HTTP2", getbool("DISABLE_HTTP_2", false)),
-			RetryLimit:      getint("SIROCCO_UPSTREAM_RETRY_LIMIT", getint("UPSTREAM_RETRY_LIMIT", 3)),
-			RetryBaseDelay:  getdur("SIROCCO_UPSTREAM_RETRY_BASE_DELAY", getdur("UPSTREAM_RETRY_BASE_DELAY", 200*time.Millisecond)),
-			RetryMaxDelay:   getdur("SIROCCO_UPSTREAM_RETRY_MAX_DELAY", getdur("UPSTREAM_RETRY_MAX_DELAY", 2*time.Second)),
+			RequestTimeout:            getdur("SIROCCO_REQUEST_TIMEOUT", getdur("REQUEST_TIMEOUT", 5*time.Second)),
+			DialTimeout:               getdur("SIROCCO_DIAL_TIMEOUT", getdur("DIAL_TIMEOUT", 2500*time.Millisecond)),
+			IdleConnTimeout:           getdur("SIROCCO_IDLE_CONN_TIMEOUT", getdur("IDLE_CONN_TIMEOUT", 90*time.Second)),
+			DisableHTTP2:              getbool("SIROCCO_DISABLE_HTTP2", getbool("DISABLE_HTTP_2", false)),
+			RetryLimit:                getint("SIROCCO_UPSTREAM_RETRY_LIMIT", getint("UPSTREAM_RETRY_LIMIT", 3)),
+			RetryBaseDelay:            getdur("SIROCCO_UPSTREAM_RETRY_BASE_DELAY", getdur("UPSTREAM_RETRY_BASE_DELAY", 200*time.Millisecond)),
+			RetryMaxDelay:             getdur("SIROCCO_UPSTREAM_RETRY_MAX_DELAY", getdur("UPSTREAM_RETRY_MAX_DELAY", 2*time.Second)),
+			TransportTimeoutThreshold: getint("SIROCCO_TRANSPORT_TIMEOUT_THRESHOLD", 3),
+			TransportTimeoutWindow:    getdur("SIROCCO_TRANSPORT_TIMEOUT_WINDOW", 10*time.Second),
+			TransportRotationCooldown: getdur("SIROCCO_TRANSPORT_ROTATION_COOLDOWN", 30*time.Second),
 		},
 		Rate: RateConfig{
 			GlobalRPS:  getint("SIROCCO_GLOBAL_RPS", 45),
@@ -99,6 +105,15 @@ func (c Config) Validate() error {
 	}
 	if c.HTTP.RetryBaseDelay <= 0 || c.HTTP.RetryMaxDelay <= 0 {
 		errs = append(errs, errors.New("retry delays must be positive"))
+	}
+	if c.HTTP.TransportTimeoutThreshold < 0 {
+		errs = append(errs, errors.New("transport timeout threshold cannot be negative"))
+	}
+	if c.HTTP.TransportTimeoutThreshold > 0 && c.HTTP.TransportTimeoutWindow <= 0 {
+		errs = append(errs, errors.New("transport timeout window must be positive"))
+	}
+	if c.HTTP.TransportRotationCooldown < 0 {
+		errs = append(errs, errors.New("transport rotation cooldown cannot be negative"))
 	}
 	if c.Rate.GlobalRPS <= 0 {
 		errs = append(errs, errors.New("global rps must be positive"))

@@ -45,6 +45,9 @@ point your bot http client at `http://host:8080/api/v10`. sirocco rewrites proxi
 | `SIROCCO_UPSTREAM_RETRY_LIMIT` | `3` | retry attempts for idempotent requests |
 | `SIROCCO_UPSTREAM_RETRY_BASE_DELAY` | `200ms` | retry backoff floor |
 | `SIROCCO_UPSTREAM_RETRY_MAX_DELAY` | `2s` | retry backoff ceiling |
+| `SIROCCO_TRANSPORT_TIMEOUT_THRESHOLD` | `3` | upstream timeouts within the recovery window before replacing the transport; `0` disables recovery |
+| `SIROCCO_TRANSPORT_TIMEOUT_WINDOW` | `10s` | window used to detect a degraded upstream transport |
+| `SIROCCO_TRANSPORT_ROTATION_COOLDOWN` | `30s` | minimum time between automatic transport replacements |
 
 the old `PORT`, `BIND_IP`, `DISCORD_BASE_URL`, `VALIDATION_ENABLED`, `REQUEST_TIMEOUT`, `DIAL_TIMEOUT`, `IDLE_CONN_TIMEOUT`, `DISABLE_HTTP_2`, `OUTBOUND_IP`, `UPSTREAM_RETRY_LIMIT`, `UPSTREAM_RETRY_BASE_DELAY`, `UPSTREAM_RETRY_MAX_DELAY`, `RATELIMIT_OVERRIDES`, and `LOG_LEVEL` names still work too.
 
@@ -55,6 +58,11 @@ in docker, use `SIROCCO_STATE_PATH=/var/lib/sirocco/routes.json`. the image crea
 - `get /_sirocco/health` returns `200 ok` when the listener is up.
 - `get /_sirocco/meta` returns uptime, limiter counters, validation counters, retry config, and state persistence status.
 - every other path is proxied to discord.
+
+When several upstream timeouts hit the same transport in a short window,
+sirocco replaces only its Discord HTTP transport. Rate-limit state and the
+listener stay live, non-idempotent requests are never replayed, and the meta
+endpoint reports the current transport generation and rotation history.
 
 ## why not just use nirn-proxy
 

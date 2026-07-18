@@ -56,6 +56,27 @@ func TestValidatorReportsStrippedRouteError(t *testing.T) {
 	}
 }
 
+func TestValidatorRedactsInteractionToken(t *testing.T) {
+	v, err := New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const token = "interaction-secret-token"
+	req := httptest.NewRequest(http.MethodGet, "/api/v10/interactions/123/"+token+"/not-a-route", nil)
+	got := v.Validate(context.Background(), req, nil)
+	if got == nil {
+		t.Fatal("Validate() = nil, want route error")
+	}
+	payload := string(got.Payload())
+	if strings.Contains(payload, token) {
+		t.Fatalf("validation payload leaked interaction token: %s", payload)
+	}
+	if !strings.Contains(payload, "[redacted]") {
+		t.Fatalf("validation payload missing redaction marker: %s", payload)
+	}
+}
+
 func TestValidatorAcceptsAutocompleteInteractionCallback(t *testing.T) {
 	v, err := New(nil)
 	if err != nil {

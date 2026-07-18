@@ -14,6 +14,7 @@ import (
 	"github.com/melonly/sirocco/internal/config"
 	"github.com/melonly/sirocco/internal/discord"
 	"github.com/melonly/sirocco/internal/ratelimit"
+	"github.com/melonly/sirocco/internal/redact"
 	"github.com/melonly/sirocco/internal/validation"
 )
 
@@ -140,7 +141,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 	body, err := readBody(w, r, s.cfg.MaxBodyBytes)
 	if err != nil {
-		s.log.Debug("failed to read request body", "error", err, "path", r.URL.Path)
+		s.log.Debug("failed to read request body", "error", err, "path", redact.DiscordPath(r.URL.Path))
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request", "message": err.Error()})
 		return
 	}
@@ -172,7 +173,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 	resp, meta, err := s.upstream.Do(r.Context(), r, body)
 	if err != nil {
 		release(false, ratelimit.ReleaseMeta{Headers: meta.Headers, Status: meta.Status})
-		s.log.Warn("upstream request failed", "error", err, "method", r.Method, "path", r.URL.Path, "token", ratelimit.MaskToken(token))
+		s.log.Warn("upstream request failed", "error", redact.DiscordText(err.Error(), r.URL.Path), "method", r.Method, "path", redact.DiscordPath(r.URL.Path), "token", ratelimit.MaskToken(token))
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "bad_gateway", "message": "upstream request failed"})
 		return
 	}

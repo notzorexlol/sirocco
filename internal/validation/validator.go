@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	discordapi "github.com/melonly/sirocco/api/discord"
+	"github.com/melonly/sirocco/internal/redact"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -134,9 +135,11 @@ func (v *Validator) validate(ctx context.Context, req *http.Request) error {
 }
 
 func (v *Validator) fromError(err error, method, path string) *Error {
+	originalPath := path
+	path = redact.DiscordPath(originalPath)
 	var routeErr *routers.RouteError
 	if errors.As(err, &routeErr) {
-		reason := sanitize(routeErr.Reason)
+		reason := sanitize(redact.DiscordText(routeErr.Reason, originalPath))
 		if reason == "" {
 			reason = "route_not_matched"
 		}
@@ -144,31 +147,31 @@ func (v *Validator) fromError(err error, method, path string) *Error {
 		if strings.Contains(strings.ToLower(routeErr.Reason), "method") {
 			status = http.StatusMethodNotAllowed
 		}
-		return v.block(reason, status, fmt.Sprintf("no discord route for %s %s", method, path), []string{routeErr.Error()})
+		return v.block(reason, status, fmt.Sprintf("no discord route for %s %s", method, path), redactDetails([]string{routeErr.Error()}, originalPath))
 	}
 
 	var securityErr *openapi3filter.SecurityRequirementsError
 	if errors.As(err, &securityErr) {
-		return v.block("authentication_failed", http.StatusUnauthorized, "discord authentication requirements not satisfied", flatten(err))
+		return v.block("authentication_failed", http.StatusUnauthorized, "discord authentication requirements not satisfied", redactDetails(flatten(err), originalPath))
 	}
 
 	var requestErr *openapi3filter.RequestError
 	if errors.As(err, &requestErr) {
-		reason := sanitize(requestErr.Reason)
+		reason := sanitize(redact.DiscordText(requestErr.Reason, originalPath))
 		if reason == "" && requestErr.Err != nil {
-			reason = sanitize(requestErr.Err.Error())
+			reason = sanitize(redact.DiscordText(requestErr.Err.Error(), originalPath))
 		}
 		if reason == "" {
 			reason = "request_invalid"
 		}
-		return v.block(reason, http.StatusBadRequest, "request blocked: "+reason, flatten(err))
+		return v.block(reason, http.StatusBadRequest, "request blocked: "+reason, redactDetails(flatten(err), originalPath))
 	}
 
-	reason := sanitize(err.Error())
+	reason := sanitize(redact.DiscordText(err.Error(), originalPath))
 	if reason == "" {
 		reason = "request_invalid"
 	}
-	return v.block(reason, http.StatusBadRequest, "request blocked: "+reason, flatten(err))
+	return v.block(reason, http.StatusBadRequest, "request blocked: "+reason, redactDetails(flatten(err), originalPath))
 }
 
 func (v *Validator) block(reason string, status int, message string, details []string) *Error {
@@ -255,6 +258,13 @@ func flatten(err error) []string {
 		return dedupe(out)
 	}
 	return []string{err.Error()}
+}
+
+func redactDetails(details []string, path string) []string {
+	for index := range details {
+		details[index] = redact.DiscordText(details[index], path)
+	}
+	return details
 }
 
 func dedupe(in []string) []string {

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,9 +21,20 @@ import (
 )
 
 type Client struct {
-	base       *url.URL
-	http       *http.Client
-	log        *slog.Logger
+	base             *url.URL
+	log              *slog.Logger
+	cfg              config.HTTPConfig
+	transport        atomic.Pointer[transportState]
+	transportFactory transportFactory
+
+	recoveryMu         sync.Mutex
+	timeoutWindow      time.Time
+	timeoutCount       int
+	lastRotation       time.Time
+	transportRotations atomic.Uint64
+	lastRotationNs     atomic.Int64
+	lastRotationReason atomic.Value
+
 	retryLimit int
 	retryBase  time.Duration
 	retryMax   time.Duration
@@ -31,11 +43,23 @@ type Client struct {
 	maxLatency atomic.Uint64
 }
 
+type transportState struct {
+	http       *http.Client
+	closeIdle  func()
+	generation uint64
+}
+
+type transportFactory func(generation uint64) *transportState
+
 type Stats struct {
-	TotalRequests        uint64  `json:"total_requests"`
-	TotalDurationSeconds float64 `json:"total_duration_seconds"`
-	AvgDurationSeconds   float64 `json:"avg_duration_seconds"`
-	MaxDurationSeconds   float64 `json:"max_duration_seconds"`
+	TotalRequests        uint64     `json:"total_requests"`
+	TotalDurationSeconds float64    `json:"total_duration_seconds"`
+	AvgDurationSeconds   float64    `json:"avg_duration_seconds"`
+	MaxDurationSeconds   float64    `json:"max_duration_seconds"`
+	TransportGeneration  uint64     `json:"transport_generation"`
+	TransportRotations   uint64     `json:"transport_rotations"`
+	LastRotationAt       *time.Time `json:"last_transport_rotation_at,omitempty"`
+	LastRotationReason   string     `json:"last_transport_rotation_reason,omitempty"`
 }
 
 type Meta struct {
@@ -51,12 +75,24 @@ func NewClient(baseURL string, cfg config.HTTPConfig, log *slog.Logger) (*Client
 		return nil, err
 	}
 
+	factory := func(generation uint64) *transportState {
+		transport := newHTTPTransport(cfg)
+		return &transportState{
+			http:       &http.Client{Transport: transport, Timeout: cfg.RequestTimeout},
+			closeIdle:  transport.CloseIdleConnections,
+			generation: generation,
+		}
+	}
+	return newClientWithFactory(base, cfg, log, factory), nil
+}
+
+func newHTTPTransport(cfg config.HTTPConfig) *http.Transport {
 	dialer := &net.Dialer{Timeout: cfg.DialTimeout, KeepAlive: 30 * time.Second}
 	if cfg.OutboundIP != nil {
 		dialer.LocalAddr = &net.TCPAddr{IP: cfg.OutboundIP}
 	}
 
-	transport := &http.Transport{
+	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           dialer.DialContext,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(256)},
@@ -69,11 +105,22 @@ func NewClient(baseURL string, cfg config.HTTPConfig, log *slog.Logger) (*Client
 		ResponseHeaderTimeout: cfg.RequestTimeout,
 		ExpectContinueTimeout: 250 * time.Millisecond,
 	}
-
-	return NewClientWithHTTP(base, &http.Client{Transport: transport, Timeout: cfg.RequestTimeout}, cfg, log), nil
 }
 
 func NewClientWithHTTP(base *url.URL, hc *http.Client, cfg config.HTTPConfig, log *slog.Logger) *Client {
+	client := newClient(base, cfg, log)
+	client.transport.Store(&transportState{http: hc, generation: 1})
+	return client
+}
+
+func newClientWithFactory(base *url.URL, cfg config.HTTPConfig, log *slog.Logger, factory transportFactory) *Client {
+	client := newClient(base, cfg, log)
+	client.transportFactory = factory
+	client.transport.Store(factory(1))
+	return client
+}
+
+func newClient(base *url.URL, cfg config.HTTPConfig, log *slog.Logger) *Client {
 	retryBase := cfg.RetryBaseDelay
 	retryMax := cfg.RetryMaxDelay
 	if retryMax < retryBase {
@@ -85,7 +132,16 @@ func NewClientWithHTTP(base *url.URL, hc *http.Client, cfg config.HTTPConfig, lo
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Client{base: base, http: hc, log: log, retryLimit: cfg.RetryLimit, retryBase: retryBase, retryMax: retryMax}
+	client := &Client{
+		base:       base,
+		log:        log,
+		cfg:        cfg,
+		retryLimit: cfg.RetryLimit,
+		retryBase:  retryBase,
+		retryMax:   retryMax,
+	}
+	client.lastRotationReason.Store("")
+	return client
 }
 
 func (c *Client) Do(ctx context.Context, in *http.Request, body []byte) (*http.Response, Meta, error) {
@@ -98,12 +154,17 @@ func (c *Client) Do(ctx context.Context, in *http.Request, body []byte) (*http.R
 			return nil, meta, err
 		}
 
+		transport := c.transport.Load()
+		if transport == nil || transport.http == nil {
+			return nil, meta, errors.New("discord transport is unavailable")
+		}
 		started := time.Now()
-		resp, err := c.http.Do(req)
+		resp, err := transport.http.Do(req)
 		latency := time.Since(started)
 		c.recordLatency(latency)
 
 		if err != nil {
+			c.recoverTransport(ctx, transport, err)
 			if !c.retryError(in.Method, err, attempt) {
 				return nil, meta, err
 			}
@@ -132,16 +193,96 @@ func (c *Client) Stats() Stats {
 	requests := c.requests.Load()
 	totalNs := c.durationNs.Load()
 	maxNs := c.maxLatency.Load()
+	transport := c.transport.Load()
 	var avg float64
 	if requests > 0 {
 		avg = float64(totalNs) / float64(requests) / float64(time.Second)
 	}
-	return Stats{
+	stats := Stats{
 		TotalRequests:        requests,
 		TotalDurationSeconds: float64(totalNs) / float64(time.Second),
 		AvgDurationSeconds:   avg,
 		MaxDurationSeconds:   float64(maxNs) / float64(time.Second),
+		TransportRotations:   c.transportRotations.Load(),
 	}
+	if transport != nil {
+		stats.TransportGeneration = transport.generation
+	}
+	if unixNano := c.lastRotationNs.Load(); unixNano > 0 {
+		rotatedAt := time.Unix(0, unixNano).UTC()
+		stats.LastRotationAt = &rotatedAt
+	}
+	stats.LastRotationReason, _ = c.lastRotationReason.Load().(string)
+	return stats
+}
+
+func (c *Client) recoverTransport(ctx context.Context, observed *transportState, err error) {
+	if c.transportFactory == nil || c.cfg.TransportTimeoutThreshold <= 0 || !upstreamTimeout(ctx, err) {
+		return
+	}
+
+	now := time.Now()
+	c.recoveryMu.Lock()
+	if c.transport.Load() != observed {
+		c.recoveryMu.Unlock()
+		return
+	}
+	if c.timeoutWindow.IsZero() || now.Sub(c.timeoutWindow) > c.cfg.TransportTimeoutWindow {
+		c.timeoutWindow = now
+		c.timeoutCount = 0
+	}
+	c.timeoutCount++
+	if c.timeoutCount < c.cfg.TransportTimeoutThreshold {
+		c.recoveryMu.Unlock()
+		return
+	}
+	if !c.lastRotation.IsZero() && now.Sub(c.lastRotation) < c.cfg.TransportRotationCooldown {
+		c.recoveryMu.Unlock()
+		return
+	}
+
+	next := c.transportFactory(observed.generation + 1)
+	if next == nil || next.http == nil {
+		c.recoveryMu.Unlock()
+		return
+	}
+	c.transport.Store(next)
+	c.timeoutWindow = time.Time{}
+	c.timeoutCount = 0
+	c.lastRotation = now
+	c.transportRotations.Add(1)
+	c.lastRotationNs.Store(now.UnixNano())
+	c.lastRotationReason.Store("upstream_timeout")
+	c.recoveryMu.Unlock()
+
+	if observed.closeIdle != nil {
+		observed.closeIdle()
+		delay := c.cfg.RequestTimeout + time.Second
+		if delay <= 0 {
+			delay = 6 * time.Second
+		}
+		time.AfterFunc(delay, observed.closeIdle)
+	}
+	c.log.Warn(
+		"rotated discord transport after upstream timeouts",
+		"generation",
+		next.generation,
+		"threshold",
+		c.cfg.TransportTimeoutThreshold,
+		"window",
+		c.cfg.TransportTimeoutWindow,
+	)
+}
+
+func upstreamTimeout(ctx context.Context, err error) bool {
+	if err == nil || (ctx != nil && ctx.Err() != nil) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func (c *Client) recordLatency(d time.Duration) {

@@ -57,7 +57,10 @@ func TestMetaIncludesUpstreamStats(t *testing.T) {
 	if meta.Code != http.StatusOK {
 		t.Fatalf("meta code=%d body=%q", meta.Code, meta.Body.String())
 	}
-	if !strings.Contains(meta.Body.String(), `"upstream"`) || !strings.Contains(meta.Body.String(), `"total_requests"`) {
+	if !strings.Contains(meta.Body.String(), `"upstream"`) ||
+		!strings.Contains(meta.Body.String(), `"total_requests"`) ||
+		!strings.Contains(meta.Body.String(), `"transport_generation"`) ||
+		!strings.Contains(meta.Body.String(), `"transport_rotations"`) {
 		t.Fatalf("meta body missing upstream stats: %s", meta.Body.String())
 	}
 }
