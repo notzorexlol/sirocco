@@ -38,6 +38,8 @@ type Server struct {
 	http      *http.Server
 }
 
+const defaultMaxRateLimitWait = 30 * time.Second
+
 func New(cfg config.Config, log *slog.Logger, limiter *ratelimit.Manager, upstream Upstream, validator Validator) *Server {
 	if log == nil {
 		log = slog.Default()
@@ -162,6 +164,15 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 	waitStarted := time.Now()
 	wait, release := s.limiter.Acquire(plan, token, waitStarted)
 	if wait > 0 {
+		maxWait := s.cfg.Rate.MaxWait
+		if maxWait <= 0 {
+			maxWait = defaultMaxRateLimitWait
+		}
+		if wait > maxWait {
+			release(false, ratelimit.ReleaseMeta{})
+			s.writeLocalRateLimit(w, plan, wait)
+			return
+		}
 		if err := sleep(r.Context(), wait); err != nil {
 			release(false, ratelimit.ReleaseMeta{})
 			return
@@ -184,6 +195,24 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 	s.injectHeaders(w.Header(), plan, waited, wait, time.Since(upstreamStarted), meta)
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+func (s *Server) writeLocalRateLimit(w http.ResponseWriter, plan ratelimit.Plan, wait time.Duration) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Retry-After", formatSeconds(wait))
+	w.Header().Set("Via", "1.1 sirocco")
+	w.Header().Set("X-Sirocco-Local-Rate-Limit", "true")
+	w.Header().Set("X-Sirocco-Route", plan.Route)
+	w.Header().Set("X-Sirocco-Bucket-Key", plan.Key)
+	w.Header().Set("X-Sirocco-Waited", "0")
+	w.Header().Set("X-Sirocco-Planned-Wait", formatSeconds(wait))
+	w.Header().Set("X-Sirocco-Upstream-Status", "429")
+	w.WriteHeader(http.StatusTooManyRequests)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"message":     "You are being rate limited.",
+		"retry_after": wait.Seconds(),
+	})
 }
 
 func (s *Server) injectHeaders(h http.Header, plan ratelimit.Plan, waited, planned, latency time.Duration, meta discord.Meta) {

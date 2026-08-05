@@ -37,6 +37,7 @@ point your bot http client at `http://host:8080/api/v10`. sirocco rewrites proxi
 | `SIROCCO_MAX_BODY_BYTES` | `33554432` | max buffered request body size |
 | `SIROCCO_GLOBAL_RPS` | `45` | default per-token global request rate |
 | `SIROCCO_TOKEN_RATES` | unset | `token:rps,token:rps` overrides |
+| `SIROCCO_MAX_RATE_LIMIT_WAIT` | `30s` | maximum local wait before returning a Discord-shaped 429 without forwarding upstream |
 | `SIROCCO_REQUEST_TIMEOUT` | `5s` | upstream request timeout; millisecond numbers are also accepted |
 | `SIROCCO_DIAL_TIMEOUT` | `2.5s` | tcp/tls dial timeout |
 | `SIROCCO_IDLE_CONN_TIMEOUT` | `90s` | upstream idle connection timeout |

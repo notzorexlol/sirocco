@@ -24,6 +24,17 @@ func (fakeUpstream) Do(ctx context.Context, r *http.Request, body []byte) (*http
 	return resp, discord.Meta{Status: http.StatusCreated, Headers: map[string]string{"x-ratelimit-limit": "10", "x-ratelimit-remaining": "9", "x-ratelimit-reset-after": "1"}, Latency: time.Millisecond}, nil
 }
 
+type countingUpstream struct {
+	calls int
+}
+
+func (u *countingUpstream) Stats() discord.Stats { return discord.Stats{} }
+
+func (u *countingUpstream) Do(ctx context.Context, r *http.Request, body []byte) (*http.Response, discord.Meta, error) {
+	u.calls++
+	return fakeUpstream{}.Do(ctx, r, body)
+}
+
 func TestHealthAndProxy(t *testing.T) {
 	cfg := config.Config{ListenAddress: "127.0.0.1:0", DiscordBaseURL: "https://discord.com", MaxBodyBytes: 1024, HTTP: config.HTTPConfig{RetryLimit: 1, RetryBaseDelay: time.Millisecond, RetryMaxDelay: time.Millisecond}, Rate: config.RateConfig{GlobalRPS: 45}}
 	limiter := ratelimit.New(ratelimit.Config{GlobalRPS: 45}, nil)
@@ -62,5 +73,55 @@ func TestMetaIncludesUpstreamStats(t *testing.T) {
 		!strings.Contains(meta.Body.String(), `"transport_generation"`) ||
 		!strings.Contains(meta.Body.String(), `"transport_rotations"`) {
 		t.Fatalf("meta body missing upstream stats: %s", meta.Body.String())
+	}
+}
+
+func TestKnownLongRateLimitFailsFastWithoutUpstreamRequest(t *testing.T) {
+	cfg := config.Config{
+		ListenAddress:  "127.0.0.1:0",
+		DiscordBaseURL: "https://discord.com",
+		MaxBodyBytes:   1024,
+		HTTP: config.HTTPConfig{
+			RetryLimit:     1,
+			RetryBaseDelay: time.Millisecond,
+			RetryMaxDelay:  time.Millisecond,
+		},
+		Rate: config.RateConfig{
+			GlobalRPS: 45,
+			MaxWait:   30 * time.Second,
+		},
+	}
+	limiter := ratelimit.New(ratelimit.Config{GlobalRPS: 45}, nil)
+	plan := limiter.Plan(http.MethodPost, "/api/v10/guilds/123456/channels", "token")
+	_, release := limiter.Acquire(plan, "token", time.Now())
+	release(false, ratelimit.ReleaseMeta{
+		Status: http.StatusTooManyRequests,
+		Headers: map[string]string{
+			"retry-after": "86400",
+		},
+	})
+	upstream := &countingUpstream{}
+	server := New(cfg, nil, limiter, upstream, nil)
+
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v10/guilds/123456/channels",
+		strings.NewReader(`{"name":"blocked"}`),
+	)
+	req.Header.Set("Authorization", "Bot token")
+	server.ServeHTTP(recorder, req)
+
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Fatalf("proxy code = %d body=%q", recorder.Code, recorder.Body.String())
+	}
+	if upstream.calls != 0 {
+		t.Fatalf("upstream calls = %d, want 0", upstream.calls)
+	}
+	if recorder.Header().Get("X-Sirocco-Local-Rate-Limit") != "true" {
+		t.Fatalf("missing local rate-limit marker: %#v", recorder.Header())
+	}
+	if !strings.Contains(recorder.Body.String(), `"retry_after"`) {
+		t.Fatalf("missing retry_after body: %s", recorder.Body.String())
 	}
 }

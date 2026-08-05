@@ -32,6 +32,9 @@ func TestLoadCompatibilityEnv(t *testing.T) {
 	if cfg.Rate.TokenRates["token-a"] != 12 {
 		t.Fatalf("token override not parsed: %#v", cfg.Rate.TokenRates)
 	}
+	if cfg.Rate.MaxWait != 30*time.Second {
+		t.Fatalf("maximum rate-limit wait = %s", cfg.Rate.MaxWait)
+	}
 	if cfg.HTTP.TransportTimeoutThreshold != 3 ||
 		cfg.HTTP.TransportTimeoutWindow != 10*time.Second ||
 		cfg.HTTP.TransportRotationCooldown != 30*time.Second {

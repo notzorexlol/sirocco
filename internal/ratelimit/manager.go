@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -223,16 +224,16 @@ func atofOK(s string) (float64, bool) {
 }
 
 func durationSeconds(seconds float64) time.Duration {
+	if seconds <= 0 || math.IsNaN(seconds) {
+		return 0
+	}
+	maxSeconds := float64(math.MaxInt64) / float64(time.Second)
+	if seconds >= maxSeconds {
+		return time.Duration(math.MaxInt64)
+	}
 	return time.Duration(seconds * float64(time.Second))
 }
 
 func retryAfter(seconds float64) time.Duration {
-	if seconds <= 0 {
-		return 0
-	}
-	d := durationSeconds(seconds)
-	if d > 15*time.Minute {
-		return 15 * time.Minute
-	}
-	return d
+	return durationSeconds(seconds)
 }

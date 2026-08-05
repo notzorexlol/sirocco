@@ -47,3 +47,12 @@ func TestStateRoundTrip(t *testing.T) {
 		t.Fatalf("loaded buckets = %d, want 1", got)
 	}
 }
+
+func TestRetryAfterPreservesLongDiscordWindows(t *testing.T) {
+	const seconds = 24*60*60 - 1.25
+
+	got := retryAfter(seconds)
+	if got != time.Duration(seconds*float64(time.Second)) {
+		t.Fatalf("retry-after = %s, want %s", got, time.Duration(seconds*float64(time.Second)))
+	}
+}

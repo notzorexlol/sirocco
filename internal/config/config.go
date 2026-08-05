@@ -44,6 +44,7 @@ type HTTPConfig struct {
 type RateConfig struct {
 	GlobalRPS  int
 	TokenRates map[string]int
+	MaxWait    time.Duration
 }
 
 func Load() (Config, error) {
@@ -72,6 +73,7 @@ func Load() (Config, error) {
 		Rate: RateConfig{
 			GlobalRPS:  getint("SIROCCO_GLOBAL_RPS", 45),
 			TokenRates: parseRates(getenv("SIROCCO_TOKEN_RATES", getenv("RATELIMIT_OVERRIDES", ""))),
+			MaxWait:    getdur("SIROCCO_MAX_RATE_LIMIT_WAIT", 30*time.Second),
 		},
 	}
 
@@ -117,6 +119,9 @@ func (c Config) Validate() error {
 	}
 	if c.Rate.GlobalRPS <= 0 {
 		errs = append(errs, errors.New("global rps must be positive"))
+	}
+	if c.Rate.MaxWait <= 0 {
+		errs = append(errs, errors.New("maximum rate-limit wait must be positive"))
 	}
 	if c.MaxBodyBytes <= 0 {
 		errs = append(errs, errors.New("max body bytes must be positive"))
