@@ -14,14 +14,25 @@ func Normalize(method, path string) string {
 
 	parts := strings.Split(path, "/")
 	preserve := false
+	webhookToken := false
 	for i := 1; i < len(parts); i++ {
 		segment := parts[i]
+		if webhookToken {
+			// Webhook tokens authorize requests. They must never become part of
+			// a route label, response header, log field, or persisted state.
+			parts[i] = ":token"
+			webhookToken = false
+			continue
+		}
 		switch strings.ToLower(segment) {
 		case "channels", "guilds", "webhooks":
 			preserve = true
 		default:
 			if preserve {
 				preserve = false
+				if i > 1 && strings.EqualFold(parts[i-1], "webhooks") {
+					webhookToken = true
+				}
 				continue
 			}
 			if snowflake(segment) {
